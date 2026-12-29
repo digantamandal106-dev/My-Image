@@ -190,7 +190,7 @@ test('Phase 2 Auth & Firestore Security Rules Emulator Suite', async (t) => {
 
   await t.test('8. Default deny on other collections remains active', async () => {
     await assert.rejects(
-      () => getDoc(doc(clientA.db, 'images', 'img-1')),
+      () => getDoc(doc(clientA.db, 'systemConfig', 'limits')),
       (err) => err.code === 'permission-denied'
     );
     await assert.rejects(
