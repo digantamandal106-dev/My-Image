@@ -27,3 +27,11 @@ export const healthCheck = onRequest((req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+export {
+  checkCloudinaryConnection,
+  getCloudinaryUploadSignature,
+  verifyAndFinalizeUpload,
+  getPrivateImageUrl,
+  deleteCloudinaryImage,
+} from './api/cloudinary';

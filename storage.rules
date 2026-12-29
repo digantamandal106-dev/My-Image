@@ -2,10 +2,40 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    // Phase 1 Security Baseline:
-    // Allow authenticated users to access only their own explicitly scoped development upload path.
-    match /dev-uploads/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAllowedImageType() {
+      return request.resource.contentType in [
+        'image/jpeg',
+        'image/png',
+        'image/webp'
+      ];
+    }
+
+    function isWithinMaxSize() {
+      // 5 MB maximum file size (5 * 1024 * 1024 bytes)
+      return request.resource.size <= 5242880;
+    }
+
+    match /users/{uid}/images/{imageId} {
+      // Only the authenticated owner can read or delete their uploaded files.
+      allow read: if isOwner(uid);
+      allow delete: if isOwner(uid);
+
+      // Only allow new uploads (no overwrites) of JPG, PNG, WebP up to 5 MB.
+      allow create: if isOwner(uid)
+        && resource == null
+        && isAllowedImageType()
+        && isWithinMaxSize();
+
+      // Prevent arbitrary binary overwrites on existing image objects.
+      allow update: if false;
     }
 
     // Deny all other Storage reads and writes by default.

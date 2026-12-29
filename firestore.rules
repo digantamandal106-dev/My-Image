@@ -40,6 +40,9 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
         && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email is string
+        && (request.resource.data.displayName is string || request.resource.data.displayName == null)
+        && (request.resource.data.photoURL is string || request.resource.data.photoURL == null)
         && request.resource.data.plan == resource.data.plan
         && request.resource.data.role == resource.data.role
         && request.resource.data.status == resource.data.status
@@ -48,6 +51,74 @@ service cloud.firestore {
 
       // Never allow client-side user document deletion.
       allow delete: if false;
+    }
+
+    match /images/{imageId} {
+      // Metadata creation is server-mediated via verifyAndFinalizeUpload (Admin SDK).
+      // Client-side creates are restricted to match strict schema if used in emulator tests,
+      // and private images may never persist a permanent public URL.
+      function isValidImagePayload(data) {
+        return data.keys().hasOnly([
+            'imageId', 'ownerId', 'name', 'publicId', 'url',
+            'contentType', 'size', 'visibility', 'deliveryType', 'provider',
+            'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasAll([
+            'imageId', 'ownerId', 'name', 'publicId', 'url',
+            'contentType', 'size', 'visibility', 'deliveryType', 'provider',
+            'createdAt', 'updatedAt'
+          ])
+          && data.imageId == imageId
+          && data.ownerId == request.auth.uid
+          && data.name is string
+          && data.name.size() > 0
+          && data.name.size() <= 255
+          && data.publicId == ('users/' + request.auth.uid + '/images/' + imageId)
+          && data.contentType in ['image/jpeg', 'image/png', 'image/webp']
+          && data.size is int
+          && data.size > 0
+          && data.size <= 5242880
+          && data.visibility in ['public', 'private']
+          && data.deliveryType in ['upload', 'private']
+          && (
+            (data.visibility == 'private' && data.deliveryType == 'private' && data.url == null) ||
+            (data.visibility == 'public' && data.deliveryType == 'upload' && data.url is string && data.url.matches('^https://res\\.cloudinary\\.com/.*'))
+          )
+          && data.provider == 'cloudinary';
+      }
+
+      // Only the authenticated owner can read or query their own image metadata.
+      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      // Owner-only metadata creation enforcing private=null URL & valid Cloudinary public URL.
+      allow create: if isSignedIn()
+        && isValidImagePayload(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Owner-only updates limited to name and updatedAt; visibility/deliveryType are immutable from client.
+      allow update: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'updatedAt'])
+        && request.resource.data.imageId == resource.data.imageId
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.publicId == resource.data.publicId
+        && request.resource.data.url == resource.data.url
+        && request.resource.data.contentType == resource.data.contentType
+        && request.resource.data.size == resource.data.size
+        && request.resource.data.visibility == resource.data.visibility
+        && request.resource.data.deliveryType == resource.data.deliveryType
+        && request.resource.data.provider == resource.data.provider
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 255
+        && request.resource.data.updatedAt == request.time;
+
+      // Only the authenticated owner can delete their own image metadata.
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
     }
 
     // Default deny for all other collections and documents.
