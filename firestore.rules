@@ -54,48 +54,12 @@ service cloud.firestore {
     }
 
     match /images/{imageId} {
-      // Metadata creation is server-mediated via verifyAndFinalizeUpload (Admin SDK).
-      // Client-side creates are restricted to match strict schema if used in emulator tests,
-      // and private images may never persist a permanent public URL.
-      function isValidImagePayload(data) {
-        return data.keys().hasOnly([
-            'imageId', 'ownerId', 'name', 'publicId', 'url',
-            'contentType', 'size', 'visibility', 'deliveryType', 'provider',
-            'createdAt', 'updatedAt'
-          ])
-          && data.keys().hasAll([
-            'imageId', 'ownerId', 'name', 'publicId', 'url',
-            'contentType', 'size', 'visibility', 'deliveryType', 'provider',
-            'createdAt', 'updatedAt'
-          ])
-          && data.imageId == imageId
-          && data.ownerId == request.auth.uid
-          && data.name is string
-          && data.name.size() > 0
-          && data.name.size() <= 255
-          && data.publicId == ('users/' + request.auth.uid + '/images/' + imageId)
-          && data.contentType in ['image/jpeg', 'image/png', 'image/webp']
-          && data.size is int
-          && data.size > 0
-          && data.size <= 5242880
-          && data.visibility in ['public', 'private']
-          && data.deliveryType in ['upload', 'private']
-          && (
-            (data.visibility == 'private' && data.deliveryType == 'private' && data.url == null) ||
-            (data.visibility == 'public' && data.deliveryType == 'upload' && data.url is string && data.url.matches('^https://res\\.cloudinary\\.com/.*'))
-          )
-          && data.provider == 'cloudinary';
-      }
-
       // Only the authenticated owner can read or query their own image metadata.
       allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid);
       allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
 
-      // Owner-only metadata creation enforcing private=null URL & valid Cloudinary public URL.
-      allow create: if isSignedIn()
-        && isValidImagePayload(request.resource.data)
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+      // All image metadata creation is server-mediated via Admin SDK (/api/images/confirm-upload).
+      allow create: if false;
 
       // Owner-only updates limited to name and updatedAt; visibility/deliveryType are immutable from client.
       allow update: if isSignedIn()

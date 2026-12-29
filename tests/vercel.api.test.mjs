@@ -24,6 +24,8 @@ process.env.FIREBASE_PROJECT_ID = 'my-image-3468a';
 process.env.ALLOWED_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173';
 
 const handler = require('../api/index.js');
+const { FieldValue } = require('firebase-admin/firestore');
+const { adminDb } = require('../api/_lib/firebaseAdmin.js');
 const { initializeApp, deleteApp } = frontendRequire('firebase/app');
 const {
   getAuth,
@@ -33,10 +35,6 @@ const {
 const {
   getFirestore,
   connectFirestoreEmulator,
-  doc,
-  setDoc,
-  deleteDoc,
-  serverTimestamp,
   terminate,
 } = frontendRequire('firebase/firestore');
 
@@ -150,7 +148,11 @@ test('Vercel Serverless API (/api/index.js) Integration & Access-Control Suite',
   });
 
   await t.test('4. Private signed URL enforces ownership, expiry, no-store, and 404', async () => {
-    await setDoc(doc(dbA, 'images', privId), {
+    assert.ok(
+      process.env.FIRESTORE_EMULATOR_HOST,
+      'FIRESTORE_EMULATOR_HOST must be set before seeding emulator test fixtures.'
+    );
+    await adminDb.collection('images').doc(privId).set({
       imageId: privId,
       ownerId: uidA,
       name: 'private-doc.png',
@@ -161,8 +163,8 @@ test('Vercel Serverless API (/api/index.js) Integration & Access-Control Suite',
       visibility: 'private',
       deliveryType: 'private',
       provider: 'cloudinary',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     });
 
     const cross = await fetch(`${baseUrl}/api/images/${privId}/private`, {
@@ -184,7 +186,58 @@ test('Vercel Serverless API (/api/index.js) Integration & Access-Control Suite',
     });
     assert.equal(missing.status, 404);
 
-    await deleteDoc(doc(dbA, 'images', privId));
+    // Defense-in-depth: confirm-upload rejects overwriting another user's existing metadata
+    const overwriteAttempt = await fetch(`${baseUrl}/api/images/confirm-upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenB}` },
+      body: JSON.stringify({
+        imageId: privId,
+        publicId: `users/${credB.user.uid}/images/${privId}`,
+        name: 'spoof.png',
+        visibility: 'public',
+      }),
+    });
+    assert.equal(overwriteAttempt.status, 403);
+
+    // Defense-in-depth: reject '/' in imageId across confirm-upload, private-url, and delete
+    const badConfirmSlash = await fetch(`${baseUrl}/api/images/confirm-upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        imageId: 'bad/id',
+        publicId: `users/${uidA}/images/bad/id`,
+        name: 'x.png',
+        visibility: 'public',
+      }),
+    });
+    assert.equal(badConfirmSlash.status, 400);
+
+    const badPrivBodySlash = await fetch(`${baseUrl}/api/images/private-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ imageId: 'bad/id' }),
+    });
+    assert.equal(badPrivBodySlash.status, 400);
+
+    const badPrivPathSlash = await fetch(`${baseUrl}/api/images/bad%2Fid/private`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(badPrivPathSlash.status, 400);
+
+    const badDelBodySlash = await fetch(`${baseUrl}/api/images/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ imageId: 'bad/id' }),
+    });
+    assert.equal(badDelBodySlash.status, 400);
+
+    const badDelPathSlash = await fetch(`${baseUrl}/api/images/bad%2Fid`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(badDelPathSlash.status, 400);
+
+    await adminDb.collection('images').doc(privId).delete();
   });
 
   await t.test('5. Mismatched imageId/publicId rejected (403) and unknown route returns 404', async () => {
@@ -226,6 +279,7 @@ test('Vercel Serverless API (/api/index.js) Integration & Access-Control Suite',
     await terminate(dbB);
     await deleteApp(appA);
     await deleteApp(appB);
+    await adminDb.terminate();
     await new Promise((resolve) => server.close(resolve));
   });
 });

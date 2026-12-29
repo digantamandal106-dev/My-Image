@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
+const rootRequire = createRequire(import.meta.url);
 const require = createRequire(
   new URL('../frontend/package.json', import.meta.url)
 );
+const { FieldValue } = rootRequire('firebase-admin/firestore');
+const { adminDb } = rootRequire('../api/_lib/firebaseAdmin.js');
 const { initializeApp, deleteApp } = require('firebase/app');
 const {
   getAuth,
@@ -90,61 +93,28 @@ test('Phase 3 Cloudinary Metadata & Firestore Security Rules Suite', async (t) =
     );
   });
 
-  await t.test('2. User A can create JPG, PNG, and WebP public metadata and null-URL private metadata', async () => {
-    const cases = [
-      { id: imgJpgId, name: 'photo.jpg', type: 'image/jpeg', size: 2048 },
-      { id: imgPngId, name: 'graphic.png', type: 'image/png', size: 4096 },
-      { id: imgWebpId, name: 'modern.webp', type: 'image/webp', size: 1024 },
-    ];
+  assert.ok(
+    process.env.FIRESTORE_EMULATOR_HOST,
+    'FIRESTORE_EMULATOR_HOST must be set before seeding emulator test fixtures.'
+  );
 
-    for (const c of cases) {
-      const publicId = `users/${uidA}/images/${c.id}`;
-      const url = `https://res.cloudinary.com/demo/image/upload/${publicId}`;
+  await t.test('2. Direct client-side metadata creation by authenticated User A is rejected', async () => {
+    const publicPayload = {
+      imageId: imgJpgId,
+      ownerId: uidA,
+      name: 'photo.jpg',
+      publicId: `users/${uidA}/images/${imgJpgId}`,
+      url: `https://res.cloudinary.com/demo/image/upload/users/${uidA}/images/${imgJpgId}`,
+      contentType: 'image/jpeg',
+      size: 2048,
+      visibility: 'public',
+      deliveryType: 'upload',
+      provider: 'cloudinary',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
 
-      await setDoc(doc(clientA.db, 'images', c.id), {
-        imageId: c.id,
-        ownerId: uidA,
-        name: c.name,
-        publicId,
-        url,
-        contentType: c.type,
-        size: c.size,
-        visibility: 'public',
-        deliveryType: 'upload',
-        provider: 'cloudinary',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      const snap = await getDoc(doc(clientA.db, 'images', c.id));
-      assert.equal(snap.exists(), true);
-      assert.equal(snap.data().ownerId, uidA);
-      assert.equal(snap.data().publicId, publicId);
-      assert.equal(snap.data().deliveryType, 'upload');
-    }
-
-    // Reject private metadata if a permanent URL is supplied
-    await assert.rejects(
-      () =>
-        setDoc(doc(clientA.db, 'images', imgPrivId), {
-          imageId: imgPrivId,
-          ownerId: uidA,
-          name: 'secret.png',
-          publicId: `users/${uidA}/images/${imgPrivId}`,
-          url: 'https://res.cloudinary.com/demo/image/upload/secret.png',
-          contentType: 'image/png',
-          size: 512,
-          visibility: 'private',
-          deliveryType: 'private',
-          provider: 'cloudinary',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-      (err) => err.code === 'permission-denied'
-    );
-
-    // Accept private metadata with url: null and deliveryType: 'private'
-    await setDoc(doc(clientA.db, 'images', imgPrivId), {
+    const privatePayload = {
       imageId: imgPrivId,
       ownerId: uidA,
       name: 'secret.png',
@@ -157,7 +127,48 @@ test('Phase 3 Cloudinary Metadata & Firestore Security Rules Suite', async (t) =
       provider: 'cloudinary',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    await assert.rejects(
+      () => setDoc(doc(clientA.db, 'images', imgJpgId), publicPayload),
+      (err) => err.code === 'permission-denied'
+    );
+
+    await assert.rejects(
+      () => setDoc(doc(clientA.db, 'images', imgPrivId), privatePayload),
+      (err) => err.code === 'permission-denied'
+    );
+
+    // Seed server-mediated fixtures via Admin SDK (emulator only) for read/update/delete tests.
+    const fixtures = [
+      { id: imgJpgId, name: 'photo.jpg', type: 'image/jpeg', size: 2048, visibility: 'public', deliveryType: 'upload' },
+      { id: imgPngId, name: 'graphic.png', type: 'image/png', size: 4096, visibility: 'public', deliveryType: 'upload' },
+      { id: imgWebpId, name: 'modern.webp', type: 'image/webp', size: 1024, visibility: 'public', deliveryType: 'upload' },
+      { id: imgPrivId, name: 'secret.png', type: 'image/png', size: 512, visibility: 'private', deliveryType: 'private' },
+    ];
+
+    for (const f of fixtures) {
+      const publicId = `users/${uidA}/images/${f.id}`;
+      await adminDb.collection('images').doc(f.id).set({
+        imageId: f.id,
+        ownerId: uidA,
+        name: f.name,
+        publicId,
+        url: f.visibility === 'private' ? null : `https://res.cloudinary.com/demo/image/upload/${publicId}`,
+        contentType: f.type,
+        size: f.size,
+        visibility: f.visibility,
+        deliveryType: f.deliveryType,
+        provider: 'cloudinary',
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    const snap = await getDoc(doc(clientA.db, 'images', imgJpgId));
+    assert.equal(snap.exists(), true);
+    assert.equal(snap.data().ownerId, uidA);
+    assert.equal(snap.data().deliveryType, 'upload');
   });
 
   await t.test('3. Invalid MIME, >5 MB size, non-Cloudinary URL, and mismatched publicId are rejected', async () => {
@@ -304,5 +315,6 @@ test('Phase 3 Cloudinary Metadata & Firestore Security Rules Suite', async (t) =
     await deleteApp(clientA.app);
     await deleteApp(clientB.app);
     await deleteApp(unauthClient.app);
+    await adminDb.terminate();
   });
 });

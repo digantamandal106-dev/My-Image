@@ -130,7 +130,13 @@ async function handleConfirmUpload(req, res) {
   if (!enforceRateLimit(req, res, 'finalize', uid, 20)) return;
 
   const { imageId, publicId, name, visibility } = await readJsonBody(req);
-  if (typeof imageId !== 'string' || !imageId.trim() || typeof publicId !== 'string' || !publicId.trim()) {
+  if (
+    typeof imageId !== 'string' ||
+    !imageId.trim() ||
+    imageId.includes('/') ||
+    typeof publicId !== 'string' ||
+    !publicId.trim()
+  ) {
     sendJson(res, 400, { error: 'imageId and publicId are required.' });
     return;
   }
@@ -138,6 +144,13 @@ async function handleConfirmUpload(req, res) {
   const expectedPublicId = `users/${uid}/images/${imageId}`;
   if (publicId !== expectedPublicId) {
     sendJson(res, 403, { error: 'You do not have permission to finalize this upload.' });
+    return;
+  }
+
+  const imageRef = adminDb.collection('images').doc(imageId);
+  const existingSnap = await imageRef.get();
+  if (existingSnap.exists && existingSnap.data()?.ownerId !== uid) {
+    sendJson(res, 403, { error: 'You do not have permission to overwrite this image metadata.' });
     return;
   }
 
@@ -181,7 +194,6 @@ async function handleConfirmUpload(req, res) {
   const publicUrl = normalizedVisibility === 'private' ? null : resource.secure_url || '';
   const thumbnailUrl = normalizedVisibility === 'private' ? null : getThumbnailUrl(publicUrl, 480);
 
-  const imageRef = adminDb.collection('images').doc(imageId);
   const docPayload = {
     imageId,
     ownerId: uid,
@@ -212,8 +224,8 @@ async function handlePrivateUrl(req, res, imageIdFromPath) {
 
   const body = req.method === 'POST' ? await readJsonBody(req) : {};
   const imageId = imageIdFromPath || body.imageId;
-  if (typeof imageId !== 'string' || !imageId.trim()) {
-    sendJson(res, 400, { error: 'imageId is required.' });
+  if (typeof imageId !== 'string' || !imageId.trim() || imageId.includes('/')) {
+    sendJson(res, 400, { error: 'Invalid imageId.' });
     return;
   }
 
@@ -266,6 +278,10 @@ async function handleDelete(req, res, imageIdFromPath) {
   const expectedPrefix = `users/${uid}/images/`;
 
   if (typeof imageId === 'string' && imageId.trim()) {
+    if (imageId.includes('/')) {
+      sendJson(res, 400, { error: 'Invalid imageId.' });
+      return;
+    }
     const snap = await adminDb.collection('images').doc(imageId).get();
     if (snap.exists) {
       const data = snap.data();
