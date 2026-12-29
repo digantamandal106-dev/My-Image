@@ -118,16 +118,25 @@ export async function ensureUserDocument(user, fallbackDisplayName = null) {
           });
         } else {
           const existing = snapshot.data();
+          const nextEmail = existing.email || user.email || '';
           const nextDisplayName =
             existing.displayName || user.displayName || fallbackDisplayName || null;
           const nextPhotoURL = existing.photoURL || user.photoURL || null;
 
-          transaction.update(userRef, {
-            email: existing.email || user.email || '',
-            displayName: nextDisplayName,
-            photoURL: nextPhotoURL,
-            updatedAt: serverTimestamp(),
-          });
+          // Avoid unnecessary Firestore writes when profile fields are already in sync
+          const hasChanges =
+            nextEmail !== (existing.email || '') ||
+            nextDisplayName !== (existing.displayName ?? null) ||
+            nextPhotoURL !== (existing.photoURL ?? null);
+
+          if (hasChanges) {
+            transaction.update(userRef, {
+              email: nextEmail,
+              displayName: nextDisplayName,
+              photoURL: nextPhotoURL,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       });
 
