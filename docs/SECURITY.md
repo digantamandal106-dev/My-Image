@@ -1,58 +1,42 @@
-# Security Architecture & Baseline
+# Security Architecture & Known Limitations
 
-This document defines the security assumptions and baseline controls established in Phase 1.
+This document accurately reflects the implemented security controls and remaining hardening items in **My_Image**.
 
 ---
 
-## 1. Authentication Security
+## 1. Authentication & Authorization
 
-- **Providers:** Configured for **Email/Password** and **Google OAuth** via Firebase Authentication.
-- **Token Verification:** All privileged backend endpoints in Cloud Functions Gen 2 must verify Firebase ID tokens (`adminAuth.verifyIdToken(token)`) or hashed API keys before accessing user data.
-- **Session Separation:** Client-side Firebase SDK tokens are short-lived; administrative operations are strictly isolated to the backend Firebase Admin SDK.
+- **Providers:** Email/Password and Google OAuth via Firebase Authentication.
+- **Backend Token Verification:** `checkCloudinaryConnection`, `getCloudinaryUploadSignature`, and `deleteCloudinaryImage` all require `Authorization: Bearer <Firebase_ID_Token>`, verified via `adminAuth.verifyIdToken()`.
+- **CORS Allowlist:** `functions/src/config/cors.ts` restricts origins via `ALLOWED_ORIGINS` instead of wildcard `*`.
 
 ---
 
 ## 2. Firestore Security Rules (`firestore.rules`)
 
-- **Default-Deny Posture:** In Phase 1, all client reads and writes are explicitly denied:
-  ```text
-  allow read, write: if false;
-  ```
-- **Principle of Least Privilege:** Future phases will introduce narrow, owner-scoped read rules where needed, while sensitive mutations (quota updates, API key creation, billing/plan changes, `systemConfig`) remain exclusively server-mediated via Cloud Functions.
+- **Default Deny:** `match /{document=**} { allow read, write: if false; }`.
+- **`users/{uid}`:**
+  - Owner-only `get`; `list` and `delete` denied.
+  - `create` enforces exact 9 keys, `uid == request.auth.uid`, `plan == 'free'`, `role == 'user'`, `status == 'active'`, and server timestamps.
+  - `update` limits edits to `displayName`, `photoURL`, `email`, `updatedAt` with type checks and keeps `uid`, `plan`, `role`, `status`, and `createdAt` immutable.
+- **`images/{imageId}`:**
+  - Owner-only `get` (including `resource == null` check), `list`, and `delete`.
+  - `create` enforces `ownerId == request.auth.uid`, `publicId == 'users/' + request.auth.uid + '/images/' + imageId`, `url` matching `^https://res\.cloudinary\.com/.*`, MIME in `['image/jpeg', 'image/png', 'image/webp']`, `size` in `1..5242880`, `provider == 'cloudinary'`, and server timestamps.
+  - `update` restricts changes to `name` (1–255 chars), `visibility` (`public` | `private`), and `updatedAt`, preserving all ownership and asset fields.
 
 ---
 
-## 3. Storage Security Rules (`storage.rules`)
+## 3. Cloudinary Signed Uploads & Secret Hygiene
 
-- **No Public Bucket Access:** The Cloud Storage bucket is never made globally public (`allUsers` is never granted access).
-- **Default-Deny Posture:** All paths deny read and write by default (`match /{allPaths=**} { allow read, write: if false; }`).
-- **Scoped Development Path:** Only `/dev-uploads/{userId}/{allPaths=**}` is permitted for authenticated users matching `request.auth.uid == userId`, preventing cross-user access or anonymous uploads.
-- **No Unrestricted Public Write or Delete:** Unauthenticated writes and deletes are blocked at the rules layer.
-
----
-
-## 4. Secret Management & Credential Hygiene
-
-- **Client vs. Admin Separation:**
-  - Frontend uses only public Firebase Web App config (`VITE_FIREBASE_*`).
-  - Private keys, service account JSONs, and Admin SDK credentials are **never** placed in `frontend/` or `VITE_*` variables.
-- **Backend Secrets:**
-  - Non-secret runtime parameters use `defineString()` in `functions/src/config/env.ts`.
-  - Sensitive credentials (API signing secrets, third-party tokens) must use **Google Cloud Secret Manager** (`defineSecret()` in `firebase-functions/params`).
-- **Git Hygiene (`.gitignore`):**
-  - `.env`, `.env.local`, `frontend/.env`, `functions/.env`, `*service-account*.json`, `firebase-adminsdk-*.json`, `*.pem`, and `*.key` are ignored by Git.
+- **Backend-Only Secrets:** `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` live only in `functions/.env` (gitignored) and must never appear in `frontend/.env` or `VITE_*` variables.
+- **Signed Upload Constraints:** `getCloudinaryUploadSignature` signs `allowed_formats: 'jpg,jpeg,png,webp'`, `overwrite: false`, `folder: 'users/<uid>/images'`, `public_id: '<imageId>'`, and `timestamp`.
+- **Action Required Before Production:** Previously shared Cloudinary API secrets must be rotated in Cloudinary Console and stored in Google Cloud Secret Manager (`defineSecret()`) before deploying Functions to production.
 
 ---
 
-## 5. API Security Principles (Future Phases)
+## 4. Known Security Limitations (Do Not Overstate)
 
-- **API Keys:** Raw API keys will be shown once at creation and stored only as cryptographic hashes (`apiKeys.keyHash`).
-- **SSRF Protection for URL Imports:** External image URL imports must validate DNS/IPs to block private/loopback/metadata IP ranges (e.g., `169.254.169.254`, `10.0.0.0/8`, `127.0.0.1`), enforce strict timeouts, and verify content-length and image magic bytes.
-- **Rate Limiting & Quotas:** Endpoints will enforce per-user storage quotas and request rate limits.
-
----
-
-## 6. Public vs. Private Image Access
-
-- **Public Images:** Delivered via controlled public paths or Cloud CDN without exposing bucket-level directory listings.
-- **Private Images:** Never exposed via public URLs; served only after backend authorization using short-lived signed URLs or authenticated proxy responses with `Cache-Control: private, no-store`.
+1. **Private Visibility Is Currently Metadata-Only:** Setting `visibility: 'private'` disables Copy URL in the UI and records the flag in Firestore, but Cloudinary currently uploads assets with default public delivery (`type: 'upload'`). True private delivery requires switching private uploads to `type: 'authenticated'` (or `private`) and issuing short-lived signed delivery URLs from the backend.
+2. **Post-Upload Byte/Magic-Byte Verification Not Yet Implemented:** While `allowed_formats` is signed and client/request-body checks reject `> 5 MB`, true server-side enforcement of byte size and image content requires a post-upload verification endpoint (`cloudinary.api.resource()`) or Cloudinary upload preset limits.
+3. **Client-Written Metadata:** Metadata creation currently executes from the frontend Client SDK after Cloudinary returns `secure_url`. Moving creation to a backend Admin SDK finalization endpoint is recommended for stronger integrity.
+4. **No Rate Limiting Yet:** Endpoint rate limiting and per-user storage quotas (`usage` / `usageEvents`) are planned future improvements.
