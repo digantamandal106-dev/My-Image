@@ -1,0 +1,16 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Phase 1 Security Baseline:
+    // Allow authenticated users to access only their own explicitly scoped development upload path.
+    match /dev-uploads/{userId}/{allPaths=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Deny all other Storage reads and writes by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

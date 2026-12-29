@@ -1,0 +1,19 @@
+{
+  "name": "image-hosting-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multi-User Image Hosting SaaS Platform - Phase 1 Foundation",
+  "scripts": {
+    "postinstall": "npm --prefix frontend install && npm --prefix functions install",
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build && npm --prefix functions run build",
+    "lint": "npm --prefix frontend run lint && npm --prefix functions run lint",
+    "emulators": "firebase emulators:start",
+    "emulators:export": "firebase emulators:export ./emulator-data",
+    "emulators:import": "firebase emulators:start --import=./emulator-data --export-on-exit=./emulator-data",
+    "functions:build": "npm --prefix functions run build"
+  },
+  "devDependencies": {
+    "firebase-tools": "^13.29.1"
+  }
+}
